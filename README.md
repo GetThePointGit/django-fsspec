@@ -402,6 +402,18 @@ Setting both `allow_overwrite` and `on_collision` together →
   friendly filenames on download.
 - `storage.url_direct(name)` returns a virtual-hosted-style URL without
   a signature — usable only for buckets with a public-read ACL.
+- On a `TransparentFileSystem` the layer depends on the use. A presigned
+  `PUT` always signs for `transparent_fs` (the writable overlay), never
+  for `base_fs`. A presigned `GET` and `url_direct` sign for the layer
+  that holds the file: the overlay when the file is there (or was deleted
+  through it), otherwise the base. A layer that is not S3 raises
+  `NotImplementedError`.
+- Need a boto3 client or the bucket name for an operation the storage
+  does not offer (bucket CORS, aborting multipart uploads)? Do not parse
+  `storage_config` yourself: it may be nested. Use
+  `storage._resolve_s3_target(name, mode="write")` together with
+  `django_fsspec.utils.make_boto3_client_from_s3fs(s3_fs)`; `mode="write"`
+  guarantees the writable layer.
 - Pass `verify_checksum=True` in `OPTIONS` to have `_save()` compare
   `content.checksum` (e.g. CRC-64NVME or MD5) against the checksum S3
   reports back; mismatches delete the uploaded object and raise

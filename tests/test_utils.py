@@ -113,3 +113,106 @@ class TestPresignClientReuse(unittest.TestCase):
         for _ in range(5):
             storage.url_signed("x.bin", expires=60)
             self.assertIs(s3_fs._s3, client)
+
+
+class TestResolveS3TargetTransparent(unittest.TestCase):
+    """resolve_s3_target on a transparent overlay: the mode picks the layer.
+
+    Offline: the S3 layers never hit the network; ``exists`` is stubbed.
+    """
+
+    def _overlay(self, in_overlay=(), in_base=()):
+        """Build an overlay with two S3 layers and stubbed ``exists``.
+
+        Parameters
+        ----------
+        in_overlay, in_base : iterable of str
+            Full ``bucket/key`` paths that exist in that layer.
+
+        Returns
+        -------
+        tuple of (TransparentFileSystem, S3FileSystem, S3FileSystem)
+            The overlay, the writable S3 layer and the base S3 layer.
+        """
+        from django_fsspec.transparent_fs import TransparentFileSystem
+
+        dev, prod = _fake_s3fs(), _fake_s3fs()
+        dev.exists = lambda path, **kwargs: path in set(in_overlay)
+        prod.exists = lambda path, **kwargs: path in set(in_base)
+        fs = TransparentFileSystem(
+            transparent_fs=DirFileSystem(fs=dev, path="dev-bucket"),
+            base_fs=DirFileSystem(fs=prod, path="prod-bucket"),
+        )
+        return fs, dev, prod
+
+    def test_write_always_resolves_to_overlay(self):
+        """A file that only exists in the base still resolves to the overlay for writing."""
+        fs, dev, _prod = self._overlay(in_base=["prod-bucket/a/b.jpg"])
+        s3, bucket, key = fs.resolve_s3_target("a/b.jpg", mode="write")
+        self.assertIs(s3, dev)
+        self.assertEqual((bucket, key), ("dev-bucket", "a/b.jpg"))
+
+    def test_read_resolves_to_base_when_only_in_base(self):
+        fs, _dev, prod = self._overlay(in_base=["prod-bucket/a/b.jpg"])
+        s3, bucket, key = fs.resolve_s3_target("a/b.jpg")
+        self.assertIs(s3, prod)
+        self.assertEqual((bucket, key), ("prod-bucket", "a/b.jpg"))
+
+    def test_read_resolves_to_overlay_when_file_is_there(self):
+        fs, dev, _prod = self._overlay(
+            in_overlay=["dev-bucket/a", "dev-bucket/a/b.jpg"],
+            in_base=["prod-bucket/a/b.jpg"],
+        )
+        s3, bucket, _key = fs.resolve_s3_target("a/b.jpg", mode="read")
+        self.assertIs(s3, dev)
+        self.assertEqual(bucket, "dev-bucket")
+
+    def test_read_of_deleted_file_does_not_fall_through_to_base(self):
+        fs, dev, _prod = self._overlay(
+            in_overlay=["dev-bucket/a", "dev-bucket/a/b.jpg.deleted"],
+            in_base=["prod-bucket/a/b.jpg"],
+        )
+        s3, _bucket, _key = fs.resolve_s3_target("a/b.jpg", mode="read")
+        self.assertIs(s3, dev)
+
+    def test_write_on_local_overlay_raises(self):
+        """A local overlay cannot be signed for writing; the S3 base must not be used instead."""
+        from django_fsspec.transparent_fs import TransparentFileSystem
+
+        fs = TransparentFileSystem(
+            transparent_fs=MemoryFileSystem(),
+            base_fs=DirFileSystem(fs=_fake_s3fs(), path="prod-bucket"),
+        )
+        with self.assertRaises(NotImplementedError):
+            fs.resolve_s3_target("a/b.jpg", mode="write")
+
+    def test_invalid_mode_raises(self):
+        fs, _dev, _prod = self._overlay()
+        with self.assertRaises(ValueError):
+            fs.resolve_s3_target("a/b.jpg", mode="delete")
+
+    def test_nested_with_transparent_sub_filesystem(self):
+        """NestedFileSystem passes the mode on to a transparent sub-filesystem."""
+        from django_fsspec.nested_fs import NestedFileSystem
+
+        overlay, dev, prod = self._overlay(in_base=["prod-bucket/a/b.jpg"])
+        nested = NestedFileSystem(path_storage_configs={"upload": {"fs": overlay}})
+
+        s3, bucket, key = nested.resolve_s3_target("upload/a/b.jpg", mode="write")
+        self.assertIs(s3, dev)
+        self.assertEqual((bucket, key), ("dev-bucket", "a/b.jpg"))
+
+        s3, bucket, _key = nested.resolve_s3_target("upload/a/b.jpg")
+        self.assertIs(s3, prod)
+        self.assertEqual(bucket, "prod-bucket")
+
+    def test_storage_presigned_put_signs_for_overlay(self):
+        """url_signed(method='PUT') signs for the writable layer, GET for the layer with the file."""
+        from django_fsspec import FsspecStorage
+
+        overlay, _dev, _prod = self._overlay(in_base=["prod-bucket/a/b.jpg"])
+        storage = FsspecStorage(storage_config={"fs": overlay}, on_collision="overwrite")
+
+        self.assertIn("dev-bucket", storage.url_signed("a/b.jpg", method="PUT", expires=60))
+        self.assertNotIn("prod-bucket", storage.url_signed("a/b.jpg", method="PUT", expires=60))
+        self.assertIn("prod-bucket", storage.url_signed("a/b.jpg", expires=60))

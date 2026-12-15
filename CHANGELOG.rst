@@ -1,8 +1,25 @@
 CHANGELOG
 =========
 
-Unreleased
-----------
+0.1.8 (2026-12-15)
+------------------
+
+- ``resolve_s3_target`` now knows the layers of a ``TransparentFileSystem``
+  (#18). ``TransparentFileSystem.resolve_s3_target``,
+  ``NestedFileSystem.resolve_s3_target``, ``utils.unwrap_s3_target`` and
+  ``FsspecStorage._resolve_s3_target`` take ``mode`` (``'read'``, the default,
+  or ``'write'``). ``'write'`` always resolves to ``transparent_fs``;
+  ``'read'`` to the layer that holds the file. ``url_signed(method="PUT")``
+  uses ``'write'``.
+
+  Before this, a ``NestedFileSystem`` with a transparent sub-filesystem raised
+  ``NotImplementedError`` for every presigned URL, and
+  ``TransparentFileSystem.resolve_s3_target`` always returned ``base_fs``, also
+  for a presigned PUT.
+
+  Behaviour change: a presigned GET for a file that exists in (or was deleted
+  through) a non-S3 overlay now raises ``NotImplementedError`` instead of
+  signing a URL for the object in ``base_fs``.
 
 - Django 6.1 added to the test matrix (tox and CI) and to the classifiers.
   Django 5.1 (end of life) is no longer tested; the supported range

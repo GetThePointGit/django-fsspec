@@ -528,7 +528,9 @@ class FsspecStorage(Storage):
                     "(presigned URLs bypass server-side collision policy)."
                 )
 
-        s3_fs, bucket, key = self._resolve_s3_target(name)
+        # A presigned PUT can write: on a layered filesystem it must resolve
+        # to the writable layer, never to the read-only base.
+        s3_fs, bucket, key = self._resolve_s3_target(name, mode="write" if method == "PUT" else "read")
 
         # Fast path: GET without custom response headers → s3fs can sign
         # it itself (wraps sync + boto3 under the hood). Saves creating an
@@ -547,21 +549,30 @@ class FsspecStorage(Storage):
             ExpiresIn=expires,
         )
 
-    def _resolve_s3_target(self, name):
-        """Resolve `name` via NestedFileSystem if present, else unwrap directly.
+    def _resolve_s3_target(self, name, mode="read"):
+        """Resolve `name` to the underlying (S3FileSystem, bucket, key).
 
         Parameters
         ----------
         name : str
+            Name within this storage (including any NestedFileSystem prefix).
+        mode : {'read', 'write'}, optional
+            What the target is used for. ``'write'`` (presigned PUT, bucket
+            operations) resolves to the writable layer of a
+            `TransparentFileSystem`; ``'read'`` to the layer that holds the
+            file. Without layers both give the same result. Default
+            ``'read'``.
 
         Returns
         -------
         tuple of (s3fs.S3FileSystem, str, str)
+
+        Raises
+        ------
+        NotImplementedError
+            When the target is not backed by an `S3FileSystem`.
         """
-        resolver = getattr(self.filesystem, "resolve_s3_target", None)
-        if resolver is not None:
-            return resolver(name)
-        return unwrap_s3_target(self.filesystem, name)
+        return unwrap_s3_target(self.filesystem, name, mode=mode)
 
     def get_accessed_time(self, name):
         raise NotImplementedError

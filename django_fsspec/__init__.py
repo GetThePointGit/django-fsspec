@@ -1,4 +1,4 @@
-__version__ = "0.1.7"
+__version__ = "0.1.8"
 
 from .fsspec_storage import FsspecStorage
 from .nested_fs import NestedFileSystem
