@@ -200,13 +200,16 @@ class NestedFileSystem(AbstractFileSystem):
             return self.file_systems["default"], "", path_str
         return None, "", path_str
 
-    def resolve_s3_target(self, path: str):
+    def resolve_s3_target(self, path: str, mode: str = "read"):
         """Resolve `path` to the underlying (S3FileSystem, bucket, key).
 
         Parameters
         ----------
         path : str
             Path in nested notation (e.g. ``'video/foo.mp4'``).
+        mode : {'read', 'write'}, optional
+            Passed on to a sub-filesystem with more than one layer (see
+            `TransparentFileSystem.resolve_s3_target`). Default ``'read'``.
 
         Returns
         -------
@@ -227,7 +230,7 @@ class NestedFileSystem(AbstractFileSystem):
         fs, _root_path, nested_path = self._get_filesystem(path)
         if fs is None:
             raise FileNotFoundError(f"No sub-filesystem for path {path!r}")
-        return unwrap_s3_target(fs, nested_path)
+        return unwrap_s3_target(fs, nested_path, mode=mode)
 
     def mkdir(self, path, *args, **kwargs):
         fs, root_path, nested_path = self._get_filesystem(path)

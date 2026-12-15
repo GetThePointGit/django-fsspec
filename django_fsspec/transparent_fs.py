@@ -492,17 +492,24 @@ class TransparentFileSystem(AbstractFileSystem):
         fs = self.__leading_fs(path)
         return fs.modified(path)
 
-    def resolve_s3_target(self, path: str):
-        """Resolve `path` to the base filesystem's (S3FileSystem, bucket, key).
+    def resolve_s3_target(self, path: str, mode: str = "read"):
+        """Resolve `path` to the (S3FileSystem, bucket, key) of the right layer.
 
-        Signing URLs against a transparent layer is meaningless (the
-        writeable overlay is typically local), so this always delegates to
-        `base_fs`. Callers that want signed URLs should hit the real
-        backend.
+        Which layer is meant depends on what the target is used for:
+
+        - ``mode='write'`` (presigned PUT, bucket operations such as CORS or
+          aborting multipart uploads): always `transparent_fs`. Writes never
+          go to `base_fs`, so neither may a URL or client that can write.
+        - ``mode='read'`` (presigned GET, direct URL): the layer the normal
+          read paths use. `transparent_fs` when the file is there or when it
+          was deleted/replaced through the overlay, otherwise `base_fs`.
+          This costs a few ``exists`` calls on the overlay.
 
         Parameters
         ----------
         path : str
+        mode : {'read', 'write'}, optional
+            Default ``'read'``.
 
         Returns
         -------
@@ -511,15 +518,20 @@ class TransparentFileSystem(AbstractFileSystem):
         Raises
         ------
         NotImplementedError
-            When `base_fs` is not backed by an `S3FileSystem`, or when it
-            is itself a composed filesystem without a
-            ``resolve_s3_target`` method.
+            When the chosen layer is not backed by an `S3FileSystem` (for
+            instance a local overlay with ``mode='write'``).
+        ValueError
+            When `mode` is not ``'read'`` or ``'write'``.
         """
-        base_fs = self.base_fs
-        resolver = getattr(base_fs, "resolve_s3_target", None)
-        if resolver is not None:
-            return resolver(path)
-        return unwrap_s3_target(base_fs, path)
+        if mode not in ("read", "write"):
+            raise ValueError(f"mode must be 'read' or 'write', got {mode!r}")
+
+        if mode == "write":
+            layer = self.transparent_fs
+        else:
+            # where == 1 means: not present in and not hidden by the overlay.
+            layer = self.base_fs if self._check_exists_and_where(path).where == 1 else self.transparent_fs
+        return unwrap_s3_target(layer, path, mode=mode)
 
 
 # Register the filesystem

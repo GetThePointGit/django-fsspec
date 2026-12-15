@@ -108,8 +108,12 @@ def _validate_protocol_config(
             )
 
 
-def unwrap_s3_target(fs: AbstractFileSystem, path: str):
+def unwrap_s3_target(fs: AbstractFileSystem, path: str, mode: str = "read"):
     """Unwrap a `DirFileSystem`-wrapped `S3FileSystem` to (s3_fs, bucket, key).
+
+    A composed filesystem that has its own ``resolve_s3_target`` (such as
+    `TransparentFileSystem` or `NestedFileSystem`) decides for itself which
+    underlying filesystem is meant; ``mode`` is passed on to it.
 
     Parameters
     ----------
@@ -124,6 +128,11 @@ def unwrap_s3_target(fs: AbstractFileSystem, path: str):
         bucket name with extra key-prefix segments (e.g.
         `"my-bucket/uploads/2026"`) — the bucket/key split below accounts
         for that.
+    mode : {'read', 'write'}, optional
+        What the target is used for. Only matters for composed filesystems
+        with more than one layer: ``'write'`` (presigned PUT, bucket
+        operations) must never resolve to a read-only layer. Default
+        ``'read'``.
 
     Returns
     -------
@@ -137,7 +146,11 @@ def unwrap_s3_target(fs: AbstractFileSystem, path: str):
         When `fs` does not route to an `S3FileSystem` (e.g. local fallback).
         The message names the concrete type so callers can give useful
         error messages.
+    ValueError
+        When `mode` is not ``'read'`` or ``'write'``.
     """
+    if mode not in ("read", "write"):
+        raise ValueError(f"mode must be 'read' or 'write', got {mode!r}")
     if S3FileSystem is None:
         raise NotImplementedError("s3fs is not installed; install django-fsspec[s3] for S3 support")
 
@@ -147,6 +160,11 @@ def unwrap_s3_target(fs: AbstractFileSystem, path: str):
     else:
         inner = fs
         full_path = path
+
+    # A composed filesystem (transparent overlay, nested) picks its own layer.
+    resolver = getattr(inner, "resolve_s3_target", None)
+    if resolver is not None:
+        return resolver(full_path, mode=mode)
 
     if not isinstance(inner, S3FileSystem):
         raise NotImplementedError(
